@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-- name: Prepare source layout
+      - name: Prepare source layout
         run: |
           mkdir -p src/mod src/features
           mv -f main.cpp src/ 2>/dev/null || true
@@ -39,5 +39,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bedrock-toolbox-native-1.21.130.3-arm64
+          name: bedrock-toolbox-native-26-arm64
           path: build-arm64-v8a/*.levipack
