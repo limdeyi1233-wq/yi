@@ -262,6 +262,7 @@ int getPerspectiveHook(void* self) {
 
 void Freecam::init(pl::mod::ModContext& ctx, ModConfig& cfg) {
     sConfig = &cfg;
+    gConfig = &cfg;
     sActive = cfg.freecamEnabled;
     gActive.store(sActive, std::memory_order_relaxed);
     gLastTick = std::chrono::steady_clock::now();
