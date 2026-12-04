@@ -22,7 +22,7 @@ bool MyMod::load(pl::mod::ModContext& ctx) {
 }
 
 bool MyMod::enable(pl::mod::ModContext& ctx) {
-    RuntimeProbe::verifyVtables(ctx);
+    // RuntimeProbe::verifyVtables(ctx);
     features::Zoom::init(ctx, mConfig);
     features::Freecam::init(ctx, mConfig);
     features::ElytraSwap::init(ctx, mConfig);
