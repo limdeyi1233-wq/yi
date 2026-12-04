@@ -1,9 +1,8 @@
 {
-  "name": "@MOD_NAME@",
-  "id": "@MOD_ID@",
-  "version": "@MOD_VERSION@",
-  "author": "@MOD_AUTHOR@",
   "type": "preload-native",
-  "entry": "lib/@ANDROID_ABI@/lib@MOD_LIBRARY_NAME@.so",
-  "minecraft_versions": @MOD_MINECRAFT_VERSIONS@
+  "name": "@MOD_NAME@",
+  "author": "@MOD_AUTHOR@",
+  "version": "@MOD_VERSION@",
+  "entry": "lib@MOD_LIBRARY_NAME@.so",
+  "minecraft_versions": []
 }
