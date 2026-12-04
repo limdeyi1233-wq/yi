@@ -9,20 +9,19 @@
 namespace bedrock_toolbox {
 
 namespace {
-constexpr const char* kModId          = "bedrock_toolbox_native";
-constexpr const char* kModZoom        = "bt_zoom";
-constexpr const char* kModFreecam     = "bt_freecam";
-constexpr const char* kModElytra      = "bt_elytra_swap";
-constexpr const char* kBtnZoom        = "bt_btn_zoom";
-constexpr const char* kBtnFreecam     = "bt_btn_freecam";
+constexpr const char* kModZoom    = "bt_zoom";
+constexpr const char* kModFreecam = "bt_freecam";
+constexpr const char* kModElytra  = "bt_elytra_swap";
+constexpr const char* kBtnZoom    = "bt_btn_zoom";
+constexpr const char* kBtnFreecam = "bt_btn_freecam";
 } // namespace
 
 void MenuBridge::registerAll(pl::mod::ModContext& ctx, ModConfig& cfg) {
     using namespace pl::modmenu;
+    const std::string modId = ctx.id();
 
-    // 1. Zoom 视野缩放模块 + 屏幕按住缩放按钮
-    ModuleBuilder(kModZoom, "Zoom 视野缩放")
-        ..modId(ctx.id())
+    const bool zModOk = ModuleBuilder(kModZoom, "Zoom 视野缩放")
+        .modId(modId)
         .description("按住屏幕按钮快速拉近视野")
         .defaultEnabled(cfg.zoomEnabled)
         .config("multiplier", "缩放倍率", ConfigType::SliderFloat,
@@ -39,9 +38,9 @@ void MenuBridge::registerAll(pl::mod::ModContext& ctx, ModConfig& cfg) {
         })
         .registerModule();
 
-    ButtonBuilder(kBtnZoom, "Zoom 快捷键")
-       .modId(ctx.id())
-        .modId(kModId)
+    const bool zBtnOk = ButtonBuilder(kBtnZoom, "Zoom 快捷键")
+        .moduleId(kModZoom)
+        .modId(modId)
         .label("Zoom")
         .behavior(ButtonBehavior::Hold)
         .defaultVisible(true)
@@ -58,9 +57,8 @@ void MenuBridge::registerAll(pl::mod::ModContext& ctx, ModConfig& cfg) {
         })
         .registerButton();
 
-    // 2. 灵魂出窍模块 + 屏幕切换按钮
-    ModuleBuilder(kModFreecam, "灵魂出窍 (Freecam)")
-       .modId(ctx.id())
+    const bool fModOk = ModuleBuilder(kModFreecam, "灵魂出窍 (Freecam)")
+        .modId(modId)
         .description("客户端自由视角漫游")
         .defaultEnabled(cfg.freecamEnabled)
         .config("speed", "飞行速度", ConfigType::SliderFloat,
@@ -83,9 +81,9 @@ void MenuBridge::registerAll(pl::mod::ModContext& ctx, ModConfig& cfg) {
         })
         .registerModule();
 
-    ButtonBuilder(kBtnFreecam, "灵魂出窍按钮")
-       .modId(ctx.id())
-        .modId(kModId)
+    const bool fBtnOk = ButtonBuilder(kBtnFreecam, "灵魂出窍按钮")
+        .moduleId(kModFreecam)
+        .modId(modId)
         .label("Soul")
         .behavior(ButtonBehavior::Toggle)
         .defaultVisible(true)
@@ -101,9 +99,8 @@ void MenuBridge::registerAll(pl::mod::ModContext& ctx, ModConfig& cfg) {
         })
         .registerButton();
 
-    // 3. 空中换鞘翅模块
-    ModuleBuilder(kModElytra, "空中换鞘翅")
-       .modId(ctx.id())
+    const bool eModOk = ModuleBuilder(kModElytra, "空中换鞘翅")
+        .modId(modId)
         .description("手持烟花自动切换鞘翅，落地后换回原胸甲")
         .defaultEnabled(cfg.elytraSwapEnabled)
         .config("landDelay", "落地换回延迟 (tick)", ConfigType::SliderInt,
@@ -118,6 +115,9 @@ void MenuBridge::registerAll(pl::mod::ModContext& ctx, ModConfig& cfg) {
             }
         })
         .registerModule();
+
+    ctx.logger().info("[Menu] id='{}' zMod={} zBtn={} fMod={} fBtn={} eMod={}",
+                      modId, zModOk, zBtnOk, fModOk, fBtnOk, eModOk);
 }
 
 void MenuBridge::unregisterAll() {
