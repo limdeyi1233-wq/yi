@@ -11,12 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Prepare source layout
+- name: Prepare source layout
         run: |
           mkdir -p src/mod src/features
-          mv -f main.cpp src/
-          mv -f Config.* MyMod.* MenuBridge.* RuntimeProbe.* Offsets_1_21_130_3.h src/mod/
-          mv -f Zoom.* Freecam.* ElytraSwap.* src/features/
+          mv -f main.cpp src/ 2>/dev/null || true
+          mv -f Config.* MyMod.* MenuBridge.* RuntimeProbe.* Offsets_1_21_130_3.h src/mod/ 2>/dev/null || true
+          mv -f Zoom.* Freecam.* ElytraSwap.* src/features/ 2>/dev/null || true
 
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
