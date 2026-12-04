@@ -118,6 +118,7 @@ uintptr_t gUpdatePlayerTarget = 0;
 uintptr_t gPerspectiveTarget  = 0;
 uintptr_t gClientUpdateTarget = 0;
 uintptr_t gNormalTickTarget   = 0;
+ModConfig* gConfig = nullptr;
 
 std::atomic<bool>  gActive{false};
 std::atomic<void*> gLocalPlayerPtr{nullptr};
@@ -175,8 +176,8 @@ void normalTickHook(void* actor) {
         const float ry = 2.0f * (x * y + w * z);
         const float rz = 2.0f * (x * z - w * y);
 
-        const float mult  = (Freecam::sConfig && Freecam::sConfig->freecamSpeed > 0.05f)
-                                ? Freecam::sConfig->freecamSpeed : 1.0f;
+     const float mult  = (gConfig && gConfig->freecamSpeed > 0.05f)
+                                ? gConfig->freecamSpeed : 1.0f;
         const float speed = 14.0f * mult * dt;
 
         gOffX.store(gOffX.load(std::memory_order_relaxed) + (fx * forward + rx * strafe) * speed, std::memory_order_relaxed);
