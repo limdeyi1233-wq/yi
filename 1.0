@@ -1,0 +1,40 @@
+name: Build LeviPack
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip source
+        run: |
+          unzip -q -o BedrockTweakNative_1.21.130.3.zip
+          sed -i 's/GIT_TAG v0.2.2/GIT_TAG 0.2.2/' BedrockTweakNative_1.21.130.3/CMakeLists.txt
+
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      - name: Install NDK & CMake & Ninja
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
+          sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Build & Package
+        working-directory: BedrockTweakNative_1.21.130.3
+        run: |
+          cmake -S . -B build-arm64-v8a -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_shared
+          cmake --build build-arm64-v8a --target levi_package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bedrock-tweak-native-1.21.130.3-arm64
+          path: BedrockTweakNative_1.21.130.3/build-arm64-v8a/*.levipack
