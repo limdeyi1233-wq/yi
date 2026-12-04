@@ -14,7 +14,6 @@ namespace bedrock_toolbox::features {
 
 namespace {
 
-// 26.x 已验证偏移
 constexpr std::size_t   kCameraOrientationOffset     = 0x28;
 constexpr std::size_t   kClientInstanceLevelRenderer = 0x1B8;
 constexpr std::size_t   kLevelRendererPlayer         = 0x430;
@@ -22,16 +21,8 @@ constexpr std::size_t   kLevelRendererPlayerCamPos   = 0x614;
 constexpr std::size_t   kActorEntityContext          = 0x8;
 constexpr std::uint32_t kMoveInputComponentId        = 0x018B1887;
 
-struct Vec2 {
-    float x;
-    float y;
-};
-
-struct Vec3 {
-    float x;
-    float y;
-    float z;
-};
+struct Vec2 { float x, y; };
+struct Vec3 { float x, y, z; };
 
 struct MoveInputStateRaw {
     std::uint32_t flags;
@@ -65,7 +56,7 @@ T readField(const void* ptr, std::size_t offset) {
 
 MoveInputComponentRaw* getMoveInput(void* localPlayer) {
     if (!localPlayer) return nullptr;
-    const void* ctx = static_cast<const char*>(localPlayer) + kActorEntityContext;
+    const void* ctx      = static_cast<const char*>(localPlayer) + kActorEntityContext;
     const void* registry = readField<const void*>(ctx, 0x8);
     if (!registry) return nullptr;
 
@@ -117,16 +108,17 @@ MoveInputComponentRaw* getMoveInput(void* localPlayer) {
 using UpdatePlayerFromCameraFn = void (*)(void*, void*, void*);
 using GetPerspectiveFn         = int (*)(void*);
 using ClientInstanceUpdateFn   = void* (*)(void*, bool);
-using GetLocalPlayerFn         = void* (*)(void*);
+using NormalTickFn             = void (*)(void*);
 
 UpdatePlayerFromCameraFn gUpdatePlayerOrig = nullptr;
 GetPerspectiveFn         gPerspectiveOrig  = nullptr;
 ClientInstanceUpdateFn   gClientUpdateOrig = nullptr;
-GetLocalPlayerFn         gGetLocalPlayer   = nullptr;
+NormalTickFn             gNormalTickOrig   = nullptr;
 
 uintptr_t gUpdatePlayerTarget = 0;
 uintptr_t gPerspectiveTarget  = 0;
 uintptr_t gClientUpdateTarget = 0;
+uintptr_t gNormalTickTarget   = 0;
 
 std::mutex           gMutex;
 std::atomic<bool>    gActive{false};
@@ -137,7 +129,7 @@ std::array<float, 4> gLastOrientation{};
 void*                gSavedCamera = nullptr;
 void*                gLastCamera  = nullptr;
 bool                 gWasActive   = false;
-auto                 gLastFrame   = std::chrono::steady_clock::now();
+auto                 gLastTick    = std::chrono::steady_clock::now();
 
 void* getLevelRendererPlayer(void* client) {
     if (!client) return nullptr;
@@ -146,59 +138,78 @@ void* getLevelRendererPlayer(void* client) {
     return readField<void*>(levelRenderer, kLevelRendererPlayer);
 }
 
-void stepFlightFromInput(void* client, float dt) {
-    if (!gGetLocalPlayer || !client) return;
-    void* player = gGetLocalPlayer(client);
-    auto* input  = getMoveInput(player);
-    if (!input) return;
+void normalTickHook(void* localPlayer) {
+    const bool active = gActive.load(std::memory_order_relaxed);
+    if (active && localPlayer) {
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = std::clamp(std::chrono::duration<float>(now - gLastTick).count(), 0.01f, 0.1f);
+        gLastTick = now;
 
-    const std::uint32_t rawFlags = input->rawInputState.flags;
-    float strafe  = input->rawInputState.analogMove.x;
-    float forward = input->rawInputState.analogMove.y;
-    if (rawFlags & (1u << 13)) forward += 1.0f; // Up
-    if (rawFlags & (1u << 14)) forward -= 1.0f; // Down
-    if (rawFlags & (1u << 15)) strafe  -= 1.0f; // Left
-    if (rawFlags & (1u << 16)) strafe  += 1.0f; // Right
+        if (auto* input = getMoveInput(localPlayer)) {
+            const std::uint32_t rawFlags = input->rawInputState.flags;
+            float strafe  = input->rawInputState.analogMove.x;
+            float forward = input->rawInputState.analogMove.y;
+            if (strafe == 0.0f && forward == 0.0f) {
+                strafe  = input->move.x;
+                forward = input->move.y;
+            }
+            if (rawFlags & (1u << 13)) forward += 1.0f;
+            if (rawFlags & (1u << 14)) forward -= 1.0f;
+            if (rawFlags & (1u << 15)) strafe  -= 1.0f;
+            if (rawFlags & (1u << 16)) strafe  += 1.0f;
 
-    float vertical = 0.0f;
-    if (rawFlags & (1u << 7)) vertical += 1.0f; // JumpDown
-    if (rawFlags & (1u << 0)) vertical -= 1.0f; // SneakDown
+            float vertical = 0.0f;
+            if (rawFlags & (1u << 7)) vertical += 1.0f; // 跳跃上升
+            if (rawFlags & (1u << 0)) vertical -= 1.0f; // 潜行下降
 
-    // 清空实际输入，冻结本体移动
-    input->move = {0.0f, 0.0f};
-    input->inputState.analogMove = {0.0f, 0.0f};
-    input->inputState.flags &= ~((1u << 0) | (1u << 7) | (1u << 13) | (1u << 14) | (1u << 15) | (1u << 16));
-    input->flags &= static_cast<std::uint16_t>(~((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4)));
+            std::array<float, 4> q{};
+            {
+                std::lock_guard<std::mutex> lock(gMutex);
+                q = gCurQuat;
+            }
+            const float x = q[0], y = q[1], z = q[2], w = q[3];
+            const float fx = -2.0f * (x * z + w * y);
+            const float fy = -2.0f * (y * z - w * x);
+            const float fz = -(1.0f - 2.0f * (x * x + y * y));
 
-    std::array<float, 4> q{};
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        q = gCurQuat;
+            const float rx = 1.0f - 2.0f * (y * y + z * z);
+            const float ry = 2.0f * (x * y + w * z);
+            const float rz = 2.0f * (x * z - w * y);
+
+            const float speed = 14.0f * dt;
+            {
+                std::lock_guard<std::mutex> lock(gMutex);
+                gCamOffset[0] += (fx * forward + rx * strafe) * speed;
+                gCamOffset[1] += (fy * forward + ry * strafe + vertical) * speed;
+                gCamOffset[2] += (fz * forward + rz * strafe) * speed;
+            }
+
+            // 锁死本体输入：清零摇杆与状态并置位 MoveInputStateLocked (bit 6)
+            input->move = {0.0f, 0.0f};
+            input->displacement = {0.0f, 0.0f, 0.0f};
+            input->displacementDelta = {0.0f, 0.0f, 0.0f};
+            input->inputState.analogMove = {0.0f, 0.0f};
+            input->inputState.flags = 0;
+            input->flags = static_cast<std::uint16_t>((input->flags & ~0x1Fu) | (1u << 6));
+        }
     }
-    const float x = q[0], y = q[1], z = q[2], w = q[3];
-    const float fx = -2.0f * (x * z + w * y);
-    const float fy = -2.0f * (y * z - w * x);
-    const float fz = -(1.0f - 2.0f * (x * x + y * y));
 
-    const float rx = 1.0f - 2.0f * (y * y + z * z);
-    const float ry = 2.0f * (x * y + w * z);
-    const float rz = 2.0f * (x * z - w * y);
+    if (gNormalTickOrig) gNormalTickOrig(localPlayer);
 
-    const float speed = (gWasActive ? 14.0f : 14.0f) * dt;
-    std::lock_guard<std::mutex> lock(gMutex);
-    gCamOffset[0] += (fx * forward + rx * strafe) * speed;
-    gCamOffset[1] += (fy * forward + ry * strafe + vertical) * speed;
-    gCamOffset[2] += (fz * forward + rz * strafe) * speed;
+    // Tick 结束后再保险清一次，避免本帧移动生效
+    if (active && localPlayer) {
+        if (auto* input = getMoveInput(localPlayer)) {
+            input->move = {0.0f, 0.0f};
+            input->displacement = {0.0f, 0.0f, 0.0f};
+            input->displacementDelta = {0.0f, 0.0f, 0.0f};
+            input->flags = static_cast<std::uint16_t>((input->flags & ~0x1Fu) | (1u << 6));
+        }
+    }
 }
 
 void* clientInstanceUpdateHook(void* client, bool a2) {
     void* ret = gClientUpdateOrig ? gClientUpdateOrig(client, a2) : nullptr;
-    const auto now = std::chrono::steady_clock::now();
-    const float dt = std::clamp(std::chrono::duration<float>(now - gLastFrame).count(), 0.0f, 0.05f);
-    gLastFrame = now;
-
     if (gActive.load(std::memory_order_relaxed)) {
-        stepFlightFromInput(client, dt);
         if (void* lrp = getLevelRendererPlayer(client)) {
             auto* camPos = reinterpret_cast<Vec3*>(static_cast<char*>(lrp) + kLevelRendererPlayerCamPos);
             std::lock_guard<std::mutex> lock(gMutex);
@@ -220,13 +231,9 @@ void updatePlayerFromCameraHook(void* camera, void* component, void* player) {
                     static_cast<const char*>(camera) + kCameraOrientationOffset,
                     sizeof(gCurQuat));
         if (!gWasActive || gSavedCamera != camera) {
-            gSavedCamera = camera;
-            if (gLastCamera == camera) {
-                gSavedOrientation = gLastOrientation;
-            } else {
-                gSavedOrientation = gCurQuat;
-            }
-            gWasActive = true;
+            gSavedCamera      = camera;
+            gSavedOrientation = (gLastCamera == camera) ? gLastOrientation : gCurQuat;
+            gWasActive        = true;
         }
         return;
     }
@@ -254,10 +261,7 @@ void updatePlayerFromCameraHook(void* camera, void* component, void* player) {
 
 int getPerspectiveHook(void* self) {
     const int perspective = gPerspectiveOrig ? gPerspectiveOrig(self) : 0;
-    if (gActive.load(std::memory_order_relaxed)) {
-        return 1;
-    }
-    return perspective;
+    return gActive.load(std::memory_order_relaxed) ? 1 : perspective;
 }
 
 } // namespace
@@ -266,11 +270,14 @@ void Freecam::init(pl::mod::ModContext& ctx, ModConfig& cfg) {
     sConfig = &cfg;
     sActive = cfg.freecamEnabled;
     gActive.store(sActive, std::memory_order_relaxed);
-    gLastFrame = std::chrono::steady_clock::now();
+    gLastTick = std::chrono::steady_clock::now();
 
-    const uintptr_t getPlayerAddr =
-        pl::memory::resolveSignature(offsets::kSigClientInstanceGetLocalPlayer, "libminecraftpe.so");
-    gGetLocalPlayer = reinterpret_cast<GetLocalPlayerFn>(getPlayerAddr);
+    gNormalTickTarget = pl::memory::resolveSignature(offsets::kSigLocalPlayerNormalTick, "libminecraftpe.so");
+    if (gNormalTickTarget != 0) {
+        pl::memory::hook(reinterpret_cast<pl::memory::FuncPtr>(gNormalTickTarget),
+                         reinterpret_cast<pl::memory::FuncPtr>(&normalTickHook),
+                         reinterpret_cast<pl::memory::FuncPtr*>(&gNormalTickOrig));
+    }
 
     gClientUpdateTarget = pl::memory::resolveSignature(offsets::kSigClientInstanceUpdate, "libminecraftpe.so");
     if (gClientUpdateTarget != 0) {
@@ -293,12 +300,17 @@ void Freecam::init(pl::mod::ModContext& ctx, ModConfig& cfg) {
                          reinterpret_cast<pl::memory::FuncPtr*>(&gPerspectiveOrig));
     }
 
-    ctx.logger().info("[Freecam] Hooks ready (client=0x{:x}, cam=0x{:x}, player=0x{:x})",
-                      gClientUpdateTarget, gUpdatePlayerTarget, getPlayerAddr);
+    ctx.logger().info("[Freecam] Hooks ready (tick=0x{:x}, client=0x{:x}, cam=0x{:x})",
+                      gNormalTickTarget, gClientUpdateTarget, gUpdatePlayerTarget);
 }
 
 void Freecam::shutdown() {
     setActive(false);
+    if (gNormalTickTarget) {
+        pl::memory::unhook(reinterpret_cast<pl::memory::FuncPtr>(gNormalTickTarget),
+                           reinterpret_cast<pl::memory::FuncPtr>(&normalTickHook));
+        gNormalTickTarget = 0;
+    }
     if (gClientUpdateTarget) {
         pl::memory::unhook(reinterpret_cast<pl::memory::FuncPtr>(gClientUpdateTarget),
                            reinterpret_cast<pl::memory::FuncPtr>(&clientInstanceUpdateHook));
@@ -324,7 +336,7 @@ void Freecam::setActive(bool active) {
         gCamOffset = {0.0f, 0.0f, 0.0f};
         sOffset    = {0.0f, 0.0f, 0.0f};
     } else {
-        gCamOffset = {0.0f, 1.5f, 0.0f}; // 开启时先微抬一点方便看到本体
+        gCamOffset = {0.0f, 1.5f, 0.0f};
     }
 }
 
