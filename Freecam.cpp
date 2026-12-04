@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
 
@@ -45,10 +44,8 @@ struct MoveInputComponentRaw {
     std::uint8_t      paddling[2];
 };
 
-static_assert(sizeof(MoveInputComponentRaw) == 0x64);
-
 template <typename T>
-T readField(const void* ptr, std::size_t offset) {
+inline T readField(const void* ptr, std::size_t offset) {
     T val{};
     std::memcpy(&val, static_cast<const char*>(ptr) + offset, sizeof(T));
     return val;
@@ -109,130 +106,135 @@ using UpdatePlayerFromCameraFn = void (*)(void*, void*, void*);
 using GetPerspectiveFn         = int (*)(void*);
 using ClientInstanceUpdateFn   = void* (*)(void*, bool);
 using NormalTickFn             = void (*)(void*);
+using GetLocalPlayerFn         = void* (*)(void*);
 
 UpdatePlayerFromCameraFn gUpdatePlayerOrig = nullptr;
 GetPerspectiveFn         gPerspectiveOrig  = nullptr;
 ClientInstanceUpdateFn   gClientUpdateOrig = nullptr;
 NormalTickFn             gNormalTickOrig   = nullptr;
+GetLocalPlayerFn         gGetLocalPlayer   = nullptr;
 
 uintptr_t gUpdatePlayerTarget = 0;
 uintptr_t gPerspectiveTarget  = 0;
 uintptr_t gClientUpdateTarget = 0;
 uintptr_t gNormalTickTarget   = 0;
 
-std::mutex           gMutex;
-std::atomic<bool>    gActive{false};
-std::array<float, 3> gCamOffset{0.0f, 0.0f, 0.0f};
+std::atomic<bool>  gActive{false};
+std::atomic<void*> gLocalPlayerPtr{nullptr};
+std::atomic<float> gOffX{0.0f};
+std::atomic<float> gOffY{0.0f};
+std::atomic<float> gOffZ{0.0f};
+
 std::array<float, 4> gCurQuat{0.0f, 0.0f, 0.0f, 1.0f};
 std::array<float, 4> gSavedOrientation{};
-std::array<float, 4> gLastOrientation{};
 void*                gSavedCamera = nullptr;
-void*                gLastCamera  = nullptr;
 bool                 gWasActive   = false;
 auto                 gLastTick    = std::chrono::steady_clock::now();
 
-void* getLevelRendererPlayer(void* client) {
+inline void* getLevelRendererPlayer(void* client) {
     if (!client) return nullptr;
     void* levelRenderer = readField<void*>(client, kClientInstanceLevelRenderer);
     if (!levelRenderer) return nullptr;
     return readField<void*>(levelRenderer, kLevelRendererPlayer);
 }
 
-void normalTickHook(void* localPlayer) {
+void normalTickHook(void* actor) {
     const bool active = gActive.load(std::memory_order_relaxed);
-    if (active && localPlayer) {
-        const auto now = std::chrono::steady_clock::now();
-        const float dt = std::clamp(std::chrono::duration<float>(now - gLastTick).count(), 0.01f, 0.1f);
-        gLastTick = now;
-
-        if (auto* input = getMoveInput(localPlayer)) {
-            const std::uint32_t rawFlags = input->rawInputState.flags;
-            float strafe  = input->rawInputState.analogMove.x;
-            float forward = input->rawInputState.analogMove.y;
-            if (strafe == 0.0f && forward == 0.0f) {
-                strafe  = input->move.x;
-                forward = input->move.y;
-            }
-            if (rawFlags & (1u << 13)) forward += 1.0f;
-            if (rawFlags & (1u << 14)) forward -= 1.0f;
-            if (rawFlags & (1u << 15)) strafe  -= 1.0f;
-            if (rawFlags & (1u << 16)) strafe  += 1.0f;
-
-            float vertical = 0.0f;
-            if (rawFlags & (1u << 7)) vertical += 1.0f; // 跳跃上升
-            if (rawFlags & (1u << 0)) vertical -= 1.0f; // 潜行下降
-
-            std::array<float, 4> q{};
-            {
-                std::lock_guard<std::mutex> lock(gMutex);
-                q = gCurQuat;
-            }
-            const float x = q[0], y = q[1], z = q[2], w = q[3];
-            const float fx = -2.0f * (x * z + w * y);
-            const float fy = -2.0f * (y * z - w * x);
-            const float fz = -(1.0f - 2.0f * (x * x + y * y));
-
-            const float rx = 1.0f - 2.0f * (y * y + z * z);
-            const float ry = 2.0f * (x * y + w * z);
-            const float rz = 2.0f * (x * z - w * y);
-
-            const float speed = 14.0f * dt;
-            {
-                std::lock_guard<std::mutex> lock(gMutex);
-                gCamOffset[0] += (fx * forward + rx * strafe) * speed;
-                gCamOffset[1] += (fy * forward + ry * strafe + vertical) * speed;
-                gCamOffset[2] += (fz * forward + rz * strafe) * speed;
-            }
-
-            // 锁死本体输入：清零摇杆与状态并置位 MoveInputStateLocked (bit 6)
-            input->move = {0.0f, 0.0f};
-            input->displacement = {0.0f, 0.0f, 0.0f};
-            input->displacementDelta = {0.0f, 0.0f, 0.0f};
-            input->inputState.analogMove = {0.0f, 0.0f};
-            input->inputState.flags = 0;
-            input->flags = static_cast<std::uint16_t>((input->flags & ~0x1Fu) | (1u << 6));
-        }
+    if (!active || actor != gLocalPlayerPtr.load(std::memory_order_relaxed)) {
+        if (gNormalTickOrig) gNormalTickOrig(actor);
+        return;
     }
 
-    if (gNormalTickOrig) gNormalTickOrig(localPlayer);
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - gLastTick).count(), 0.01f, 0.1f);
+    gLastTick = now;
 
-    // Tick 结束后再保险清一次，避免本帧移动生效
-    if (active && localPlayer) {
-        if (auto* input = getMoveInput(localPlayer)) {
-            input->move = {0.0f, 0.0f};
-            input->displacement = {0.0f, 0.0f, 0.0f};
-            input->displacementDelta = {0.0f, 0.0f, 0.0f};
-            input->flags = static_cast<std::uint16_t>((input->flags & ~0x1Fu) | (1u << 6));
+    if (auto* input = getMoveInput(actor)) {
+        const std::uint32_t rawFlags = input->rawInputState.flags;
+        float strafe  = input->rawInputState.analogMove.x;
+        float forward = input->rawInputState.analogMove.y;
+        if (strafe == 0.0f && forward == 0.0f) {
+            strafe  = input->move.x;
+            forward = input->move.y;
         }
+        if (rawFlags & (1u << 13)) forward += 1.0f;
+        if (rawFlags & (1u << 14)) forward -= 1.0f;
+        if (rawFlags & (1u << 15)) strafe  -= 1.0f;
+        if (rawFlags & (1u << 16)) strafe  += 1.0f;
+
+        float vertical = 0.0f;
+        if (rawFlags & (1u << 7)) vertical += 1.0f;
+        if (rawFlags & (1u << 0)) vertical -= 1.0f;
+
+        const float x = gCurQuat[0], y = gCurQuat[1], z = gCurQuat[2], w = gCurQuat[3];
+        const float fx = -2.0f * (x * z + w * y);
+        const float fy = -2.0f * (y * z - w * x);
+        const float fz = -(1.0f - 2.0f * (x * x + y * y));
+
+        const float rx = 1.0f - 2.0f * (y * y + z * z);
+        const float ry = 2.0f * (x * y + w * z);
+        const float rz = 2.0f * (x * z - w * y);
+
+        const float mult  = (Freecam::sConfig && Freecam::sConfig->freecamSpeed > 0.05f)
+                                ? Freecam::sConfig->freecamSpeed : 1.0f;
+        const float speed = 14.0f * mult * dt;
+
+        gOffX.store(gOffX.load(std::memory_order_relaxed) + (fx * forward + rx * strafe) * speed, std::memory_order_relaxed);
+        gOffY.store(gOffY.load(std::memory_order_relaxed) + (fy * forward + ry * strafe + vertical) * speed, std::memory_order_relaxed);
+        gOffZ.store(gOffZ.load(std::memory_order_relaxed) + (fz * forward + rz * strafe) * speed, std::memory_order_relaxed);
+
+        input->move = {0.0f, 0.0f};
+        input->displacement = {0.0f, 0.0f, 0.0f};
+        input->displacementDelta = {0.0f, 0.0f, 0.0f};
+        input->inputState.analogMove = {0.0f, 0.0f};
+        input->inputState.flags = 0;
+        input->flags = static_cast<std::uint16_t>((input->flags & ~0x1Fu) | (1u << 6));
+    }
+
+    if (gNormalTickOrig) gNormalTickOrig(actor);
+
+    if (auto* input = getMoveInput(actor)) {
+        input->move = {0.0f, 0.0f};
+        input->displacement = {0.0f, 0.0f, 0.0f};
+        input->displacementDelta = {0.0f, 0.0f, 0.0f};
+        input->flags = static_cast<std::uint16_t>((input->flags & ~0x1Fu) | (1u << 6));
     }
 }
 
 void* clientInstanceUpdateHook(void* client, bool a2) {
     void* ret = gClientUpdateOrig ? gClientUpdateOrig(client, a2) : nullptr;
-    if (gActive.load(std::memory_order_relaxed)) {
-        if (void* lrp = getLevelRendererPlayer(client)) {
-            auto* camPos = reinterpret_cast<Vec3*>(static_cast<char*>(lrp) + kLevelRendererPlayerCamPos);
-            std::lock_guard<std::mutex> lock(gMutex);
-            camPos->x += gCamOffset[0];
-            camPos->y += gCamOffset[1];
-            camPos->z += gCamOffset[2];
-        }
+    if (!gActive.load(std::memory_order_relaxed)) {
+        return ret;
+    }
+
+    if (gGetLocalPlayer && client) {
+        gLocalPlayerPtr.store(gGetLocalPlayer(client), std::memory_order_relaxed);
+    }
+    if (void* lrp = getLevelRendererPlayer(client)) {
+        auto* camPos = reinterpret_cast<Vec3*>(static_cast<char*>(lrp) + kLevelRendererPlayerCamPos);
+        camPos->x += gOffX.load(std::memory_order_relaxed);
+        camPos->y += gOffY.load(std::memory_order_relaxed);
+        camPos->z += gOffZ.load(std::memory_order_relaxed);
     }
     return ret;
 }
 
 void updatePlayerFromCameraHook(void* camera, void* component, void* player) {
-    std::lock_guard<std::mutex> lock(gMutex);
     if (!gUpdatePlayerOrig) return;
 
     const bool active = gActive.load(std::memory_order_relaxed);
+    if (!active && !gWasActive) {
+        gUpdatePlayerOrig(camera, component, player);
+        return;
+    }
+
     if (active && camera) {
         std::memcpy(gCurQuat.data(),
                     static_cast<const char*>(camera) + kCameraOrientationOffset,
                     sizeof(gCurQuat));
         if (!gWasActive || gSavedCamera != camera) {
             gSavedCamera      = camera;
-            gSavedOrientation = (gLastCamera == camera) ? gLastOrientation : gCurQuat;
+            gSavedOrientation = gCurQuat;
             gWasActive        = true;
         }
         return;
@@ -247,21 +249,12 @@ void updatePlayerFromCameraHook(void* camera, void* component, void* player) {
         gWasActive   = false;
         gSavedCamera = nullptr;
     }
-
     gUpdatePlayerOrig(camera, component, player);
-
-    if (camera) {
-        gLastCamera = camera;
-        std::memcpy(gLastOrientation.data(),
-                    static_cast<const char*>(camera) + kCameraOrientationOffset,
-                    sizeof(gLastOrientation));
-        gCurQuat = gLastOrientation;
-    }
 }
 
 int getPerspectiveHook(void* self) {
-    const int perspective = gPerspectiveOrig ? gPerspectiveOrig(self) : 0;
-    return gActive.load(std::memory_order_relaxed) ? 1 : perspective;
+    if (gActive.load(std::memory_order_relaxed)) return 1;
+    return gPerspectiveOrig ? gPerspectiveOrig(self) : 0;
 }
 
 } // namespace
@@ -271,6 +264,9 @@ void Freecam::init(pl::mod::ModContext& ctx, ModConfig& cfg) {
     sActive = cfg.freecamEnabled;
     gActive.store(sActive, std::memory_order_relaxed);
     gLastTick = std::chrono::steady_clock::now();
+
+    gGetLocalPlayer = reinterpret_cast<GetLocalPlayerFn>(
+        pl::memory::resolveSignature(offsets::kSigClientInstanceGetLocalPlayer, "libminecraftpe.so"));
 
     gNormalTickTarget = pl::memory::resolveSignature(offsets::kSigLocalPlayerNormalTick, "libminecraftpe.so");
     if (gNormalTickTarget != 0) {
@@ -331,12 +327,15 @@ void Freecam::shutdown() {
 void Freecam::setActive(bool active) {
     sActive = active;
     gActive.store(active, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lock(gMutex);
     if (!active) {
-        gCamOffset = {0.0f, 0.0f, 0.0f};
-        sOffset    = {0.0f, 0.0f, 0.0f};
+        gOffX.store(0.0f, std::memory_order_relaxed);
+        gOffY.store(0.0f, std::memory_order_relaxed);
+        gOffZ.store(0.0f, std::memory_order_relaxed);
+        sOffset = {0.0f, 0.0f, 0.0f};
     } else {
-        gCamOffset = {0.0f, 1.5f, 0.0f};
+        gOffX.store(0.0f, std::memory_order_relaxed);
+        gOffY.store(1.5f, std::memory_order_relaxed);
+        gOffZ.store(0.0f, std::memory_order_relaxed);
     }
 }
 
@@ -347,15 +346,17 @@ bool Freecam::isActive() {
 void Freecam::updatePosition(float forward, float strafe, float vertical, float deltaSeconds) {
     if (!isActive() || !sConfig) return;
     const float speed = sConfig->freecamSpeed * 12.0f * deltaSeconds;
-    std::lock_guard<std::mutex> lock(gMutex);
-    gCamOffset[0] += strafe * speed;
-    gCamOffset[1] += vertical * speed;
-    gCamOffset[2] += forward * speed;
+    gOffX.store(gOffX.load(std::memory_order_relaxed) + strafe * speed, std::memory_order_relaxed);
+    gOffY.store(gOffY.load(std::memory_order_relaxed) + vertical * speed, std::memory_order_relaxed);
+    gOffZ.store(gOffZ.load(std::memory_order_relaxed) + forward * speed, std::memory_order_relaxed);
 }
 
 std::array<float, 3> Freecam::getCameraOffset() {
-    std::lock_guard<std::mutex> lock(gMutex);
-    return gCamOffset;
+    return {
+        gOffX.load(std::memory_order_relaxed),
+        gOffY.load(std::memory_order_relaxed),
+        gOffZ.load(std::memory_order_relaxed)
+    };
 }
 
 } // namespace bedrock_toolbox::features
