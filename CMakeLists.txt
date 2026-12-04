@@ -36,7 +36,10 @@ target_include_directories(${MOD_LIBRARY_NAME} PRIVATE
 )
 
 target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE
-    preloader
+preloader
+nlohmann_json::nlohmann_json
+    Boost::pfr
+    magic_enum::magic_enum
     log
 )
 
