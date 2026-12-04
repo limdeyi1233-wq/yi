@@ -4,6 +4,11 @@
 
 namespace bedrock_toolbox::offsets {
 
+inline constexpr std::uintptr_t kLevelRendererPlayerVtableRva = 0x11555b60;
+inline constexpr std::uintptr_t kLocalPlayerVtableRva         = 0x11574998;
+inline constexpr std::uintptr_t kMovePlayerPacketVtableRva    = 0x1169b898;
+inline constexpr std::uintptr_t kPlayerVtableRva              = 0x11803d50;
+
 inline constexpr std::string_view kSigLevelRendererPlayerGetFov =
     "? ? ? FC ? ? ? 6D ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 08 40 20 1E F4 03 01 2A";
 
